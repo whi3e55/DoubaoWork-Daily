@@ -81,6 +81,14 @@ jobs:
           BARK_URL: ${{ secrets.BARK_URL }}
           WECOM_WEBHOOK: ${{ secrets.WECOM_WEBHOOK }}
         run: python doubaowork_daily.py --browser
+      - name: Upload browser screenshots
+        if: always() && ((github.event_name == 'workflow_dispatch' && inputs.mode == 'claim') || github.event_name == 'schedule')
+        uses: actions/upload-artifact@v4
+        with:
+          name: browser-screenshots
+          path: screenshots/*.png
+          if-no-files-found: ignore
+          retention-days: 7
       - name: Save Doubao Work check-in ledger
         if: always() && ((github.event_name == 'workflow_dispatch' && inputs.mode == 'claim') || github.event_name == 'schedule') && hashFiles('doubaowork_state.json') != ''
         uses: actions/cache/save@v4
