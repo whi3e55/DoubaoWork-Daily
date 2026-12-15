@@ -1717,21 +1717,62 @@ def browser_checkin(
                     outcome.update(status="already", message="页面显示「%s」" % marker)
                     return outcome
 
-            # 找按钮：优先 role=button，再退到文本节点（实测这样命中率最高）
+            # 找按钮：必须命中「每日签到」卡片里的签到按钮，避免误点其它任务（如“立即领取”拉团队）
+            def _in_signin_card(el) -> bool:
+                try:
+                    return bool(el.evaluate(
+                        """e => {
+                            let n = e;
+                            for (let i = 0; i < 9 && n; i++) {
+                                if ((n.innerText || '').includes('每日签到')) return true;
+                                n = n.parentElement;
+                            }
+                            return false;
+                        }"""
+                    ))
+                except Exception:
+                    return False
+
             def try_click() -> Optional[str]:
-                for text in BROWSER_CLICK_TEXTS:
+                # 1) 首选：用文本精确定位“立即签到”，遍历所有匹配节点，只点“每日签到”卡片内可见的
+                for text in ("立即签到", "今日签到", "签到领额度", "签到"):
                     try:
-                        loc = page.get_by_role("button", name=text, exact=False)
-                        if loc.count() == 0:
-                            loc = page.get_by_text(text, exact=False)
-                        if loc.count() == 0:
-                            continue
-                        target = loc.first
-                        if target.is_visible():
-                            target.click(timeout=5000)
-                            return text
+                        loc = page.get_by_text(text, exact=True)
+                        cnt = loc.count()
+                        for i in range(cnt):
+                            el = loc.nth(i)
+                            try:
+                                if not el.is_visible():
+                                    continue
+                                if not _in_signin_card(el):
+                                    continue
+                                el.scroll_into_view_if_needed(timeout=3000)
+                                el.click(timeout=5000)
+                                return text
+                            except Exception:
+                                continue
                     except Exception:
                         continue
+                # 2) 兜底：枚举所有可点击元素，找卡片内文案为签到类的
+                try:
+                    for b in page.query_selector_all("button, a[role='button'], [role='button'], span, div"):
+                        try:
+                            if not b.is_visible():
+                                continue
+                            txt = (b.inner_text() or "").strip().replace("\n", " ")
+                            if not txt or len(txt) > 12:
+                                continue
+                            if txt not in ("立即签到", "今日签到", "签到领额度", "签到"):
+                                continue
+                            if not _in_signin_card(b):
+                                continue
+                            b.scroll_into_view_if_needed(timeout=3000)
+                            b.click(timeout=5000)
+                            return txt
+                        except Exception:
+                            continue
+                except Exception:
+                    pass
                 return None
 
             clicked = try_click()
@@ -1756,13 +1797,32 @@ def browser_checkin(
                 outcome.update(status="unknown", message="页面上没找到签到按钮（可能改版或未登录）")
                 return outcome
 
-            page.wait_for_timeout(3500)
-            after = page.inner_text("body")
+            # 点击后给页面足够时间响应（弹窗/动画/接口），最多轮询 ~12s
+            after = ""
+            for _ in range(6):
+                page.wait_for_timeout(2000)
+                after = page.inner_text("body") or ""
+                if ("立即签到" not in after and "每日签到" in after) or any(
+                    m in after for m in BROWSER_SUCCESS_TEXTS
+                ):
+                    break
+            # 检测点击后是否弹出错误/风控提示
+            popup_markers = ("系统错误", "稍后再试", "操作频繁", "风险", "验证", "失败", "不符合", "暂不可")
+            popup_hit = next((m for m in popup_markers if m in after), None)
             if "每日签到" in after and "立即签到" not in after:
-                outcome.update(status="claimed", message="已点击「%s」，按钮已消失 → 签到成功" % clicked)
+                outcome.update(status="claimed", message="已点击「%s」，签到按钮消失 → 签到成功" % clicked)
             elif any(m in after for m in BROWSER_SUCCESS_TEXTS):
                 outcome.update(status="claimed", message="已点击「%s」，页面出现成功标志" % clicked)
+            elif popup_hit:
+                dump_page_diag("after_click")
+                outcome.update(status="unknown",
+                               message="已点击「%s」但页面出现「%s」，签到可能未成功" % (clicked, popup_hit))
+            elif "立即签到" in after:
+                dump_page_diag("after_click_still")
+                outcome.update(status="unknown",
+                               message="已点击「%s」但「立即签到」按钮仍在，签到未生效（可能点错或被拦截）" % clicked)
             else:
+                dump_page_diag("after_click_unknown")
                 outcome.update(status="clicked", message="已点击「%s」，结果待确认" % clicked)
         finally:
             try:
