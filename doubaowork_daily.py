@@ -1676,11 +1676,34 @@ def browser_checkin(
                 return outcome
             page.wait_for_timeout(3500)
 
+            def dump_page_diag(tag: str) -> None:
+                try:
+                    cur_url = page.url
+                    cur_title = page.title()
+                    cur_body = page.inner_text("body") or ""
+                    btns = []
+                    try:
+                        for b in page.query_selector_all("button, a[role='button'], [role='button']"):
+                            try:
+                                if b.is_visible():
+                                    btns.append((b.inner_text() or "").strip().replace("\n", " ")[:30])
+                            except Exception:
+                                pass
+                    except Exception:
+                        pass
+                    log("   [浏览器诊断:%s] url=%s" % (tag, cur_url))
+                    log("   [浏览器诊断:%s] title=%s" % (tag, cur_title))
+                    log("   [浏览器诊断:%s] body=%s" % (tag, cur_body[:600].replace("\n", " | ")))
+                    log("   [浏览器诊断:%s] buttons=%s" % (tag, " || ".join([x for x in btns if x][:25])))
+                except Exception as diag_exc:
+                    log("   [浏览器诊断:%s] 读取失败: %s" % (tag, str(diag_exc)[:120]))
+
             body = page.inner_text("body")
 
             # 平台拦截：只认客户端
             for marker in BROWSER_CLIENT_ONLY_TEXTS:
                 if marker in body:
+                    dump_page_diag("client_only")
                     outcome.update(status="client_only",
                                    message="活动页提示「%s」，UA 未被识别为客户端" % marker)
                     return outcome
@@ -1695,23 +1718,41 @@ def browser_checkin(
                     return outcome
 
             # 找按钮：优先 role=button，再退到文本节点（实测这样命中率最高）
-            clicked = None
-            for text in BROWSER_CLICK_TEXTS:
-                try:
-                    loc = page.get_by_role("button", name=text, exact=False)
-                    if loc.count() == 0:
-                        loc = page.get_by_text(text, exact=False)
-                    if loc.count() == 0:
+            def try_click() -> Optional[str]:
+                for text in BROWSER_CLICK_TEXTS:
+                    try:
+                        loc = page.get_by_role("button", name=text, exact=False)
+                        if loc.count() == 0:
+                            loc = page.get_by_text(text, exact=False)
+                        if loc.count() == 0:
+                            continue
+                        target = loc.first
+                        if target.is_visible():
+                            target.click(timeout=5000)
+                            return text
+                    except Exception:
                         continue
-                    target = loc.first
-                    if target.is_visible():
-                        target.click(timeout=5000)
-                        clicked = text
-                        break
-                except Exception:
-                    continue
+                return None
+
+            clicked = try_click()
+            if not clicked:
+                # 活动页是重 JS 渲染，首次 3.5s 可能尚未渲染完；等待后再试一次
+                dump_page_diag("first")
+                page.wait_for_timeout(8000)
+                body = page.inner_text("body")
+                for marker in BROWSER_CLIENT_ONLY_TEXTS:
+                    if marker in body:
+                        dump_page_diag("client_only_retry")
+                        outcome.update(status="client_only",
+                                       message="活动页提示「%s」，UA 未被识别为客户端" % marker)
+                        return outcome
+                if "每日签到" in body and "立即签到" not in body:
+                    outcome.update(status="already", message="「每日签到」在而「立即签到」不在 → 今日已签")
+                    return outcome
+                clicked = try_click()
 
             if not clicked:
+                dump_page_diag("final")
                 outcome.update(status="unknown", message="页面上没找到签到按钮（可能改版或未登录）")
                 return outcome
 
