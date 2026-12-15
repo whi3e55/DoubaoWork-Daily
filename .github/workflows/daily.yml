@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "query = 只读核验；claim = 明确提交一次签到"
+        description: "query = 只读核验；claim = 浏览器模式签到"
         required: true
         default: query
         type: choice
@@ -32,7 +32,7 @@ concurrency:
 jobs:
   run:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     env:
       TZ: Asia/Shanghai
     steps:
@@ -62,7 +62,12 @@ jobs:
           BARK_URL: ${{ secrets.BARK_URL }}
           WECOM_WEBHOOK: ${{ secrets.WECOM_WEBHOOK }}
         run: python doubaowork_daily.py --query
-      - name: Claim (manual claim or scheduled auto)
+      - name: Install Playwright and Chromium (browser claim only)
+        if: ${{ (github.event_name == 'workflow_dispatch' && inputs.mode == 'claim') || github.event_name == 'schedule' }}
+        run: |
+          pip install playwright
+          python -m playwright install --with-deps chromium
+      - name: Claim via real browser (manual claim or scheduled auto)
         if: ${{ (github.event_name == 'workflow_dispatch' && inputs.mode == 'claim') || github.event_name == 'schedule' }}
         env:
           DOUBAOWORK_COOKIES: ${{ secrets.DOUBAOWORK_COOKIES }}
@@ -75,7 +80,7 @@ jobs:
           PUSHPLUS_TOKEN: ${{ secrets.PUSHPLUS_TOKEN }}
           BARK_URL: ${{ secrets.BARK_URL }}
           WECOM_WEBHOOK: ${{ secrets.WECOM_WEBHOOK }}
-        run: python doubaowork_daily.py
+        run: python doubaowork_daily.py --browser
       - name: Save Doubao Work check-in ledger
         if: always() && ((github.event_name == 'workflow_dispatch' && inputs.mode == 'claim') || github.event_name == 'schedule') && hashFiles('doubaowork_state.json') != ''
         uses: actions/cache/save@v4
